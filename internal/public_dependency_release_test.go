@@ -46,27 +46,47 @@ func TestPublicDependencyReleaseCredentials(t *testing.T) {
 					"go test ./... -race -count=1",
 				}
 			case ".github/workflows/release.yml":
-				if strings.Count(content, "persist-credentials: false") != 1 || strings.Count(content, "secrets.GITHUB_TOKEN") != 3 {
+				if strings.Count(content, "persist-credentials: false") != 1 || strings.Count(content, "secrets.GITHUB_TOKEN") != 2 {
 					t.Error("release checkout or scoped release-token uses changed")
+				}
+				if strings.Contains(content, "gh release edit") || strings.Contains(content, "skipping verify-capabilities") || strings.Contains(content, "go-version-file:") {
+					t.Error("tag workflow must stage only, enforce native verification and pin the owner compiler")
+				}
+				preflight := strings.Index(content, "qualify-release-draft.sh --preflight")
+				build := strings.Index(content, "args: release --clean")
+				postdraft := strings.Index(content, "qualify-release-draft.sh --postdraft")
+				if preflight < 0 || build <= preflight || postdraft <= build {
+					t.Error("release absence, draft build and exact custody must execute in order")
 				}
 				required = []string{
 					"contents: write",
 					"fetch-depth: 0",
-					"go-version-file: go.mod",
+					"GOTOOLCHAIN: local",
+					"go-version: '1.27.5'",
+					"node-version: '24.24.0'",
 					"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
 					"WFCTL_VERSION: v0.80.17",
 					"gh release download",
-					"sha256sum -c -",
+					"sha256sum -c --strict -",
 					"plugin validate-contract --for-publish",
 					"npm ci --prefix ui",
 					"npm run build --prefix ui",
 					"args: release --clean",
 					"GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-					"Verify archive manifests match source (post-build)",
+					"Verify exact packaged archive custody",
 					"plugin verify-capabilities --binary",
 					"--release-dir . .",
-					"gh release edit",
-					"needs: release",
+					"expected exactly one native plugin",
+					"bounded_tar 4096",
+					"bounded_tar 16384",
+					"timeout --signal=TERM --kill-after=5s 30s tar",
+					"head -c \"$((local_size + 1))\"",
+					"release archive member size/read refused",
+					"version: '2.20.7'",
+					"if-no-files-found: error",
+					"types: [published]",
+					".immutable == true",
+					"github.event_name == 'release'",
 					"token: ${{ secrets.repo_dispatch_token }}",
 					"event-type: plugin-release",
 				}
@@ -78,6 +98,8 @@ func TestPublicDependencyReleaseCredentials(t *testing.T) {
 					"plugin.json",
 					"checksums.txt",
 					"draft: true",
+					"prerelease: false",
+					"git diff --exit-code -- go.mod go.sum",
 				}
 			}
 			for _, want := range required {
