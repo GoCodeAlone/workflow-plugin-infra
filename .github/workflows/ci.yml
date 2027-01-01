@@ -35,3 +35,139 @@ jobs:
           cp -r ui/dist internal/ui_dist
       - run: go build ./...
       - run: go test ./... -race -count=1
+
+  historical-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GOTOOLCHAIN: local
+      GOENV: 'off'
+      GOWORK: 'off'
+      GOAUTH: 'off'
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOPRIVATE: ''
+      GONOPROXY: 'none'
+      GONOSUMDB: 'none'
+      GOVCS: '*:off'
+      BEFORE_SHA: c3393f80e4af29aa9b59b0abfd29aed0a7888a44
+      BEFORE_TREE: 0586146a44088b5e03e9a2d0c8a67708a44942ec
+      AFTER_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      HOST_SHA: 4ba931da8b1cd4e83addc228a545dd6dd38082b7
+      HOST_TREE: 9e51890401d2a7f5c15f39b4cfb832fb508501f8
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: owner-after
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: c3393f80e4af29aa9b59b0abfd29aed0a7888a44
+          path: owner-before
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: GoCodeAlone/workflow
+          ref: 4ba931da8b1cd4e83addc228a545dd6dd38082b7
+          path: historical-host
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build both exact owner binaries without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go version)" = 'go version go1.27.5 linux/amd64'
+          artifacts="$RUNNER_TEMP/infra-historical"
+          mkdir -m 700 "$artifacts"
+          for side in before after; do
+            cd "$GITHUB_WORKSPACE/owner-$side"
+            expected="$AFTER_SHA"
+            if [ "$side" = before ]; then
+              expected="$BEFORE_SHA"
+              test "$(git rev-parse HEAD^{tree})" = "$BEFORE_TREE"
+            fi
+            test "$(git rev-parse HEAD)" = "$expected"
+            test -z "$(git status --porcelain)"
+            # Tracked embedded assets are sufficient for the non-UI RPC fixture.
+            git ls-files --error-unmatch internal/ui_dist/index.html >/dev/null
+            go build -mod=readonly -buildvcs=true -ldflags="-X github.com/GoCodeAlone/workflow-plugin-infra/internal.Version=0.0.1" -o "$artifacts/$side" ./cmd/workflow-plugin-infra
+            go version -m "$artifacts/$side" > "$artifacts/$side.buildinfo"
+            grep -Fx $'\tbuild\tvcs.revision='"$expected" "$artifacts/$side.buildinfo"
+            grep -Fx $'\tbuild\tvcs.modified=false' "$artifacts/$side.buildinfo"
+            test -z "$(git status --porcelain)"
+            jq -e '.name == "workflow-plugin-infra" and .minEngineVersion == "0.80.17"' plugin.json >/dev/null
+            jq '.version = "0.0.1"' plugin.json > "$artifacts/$side.json"
+            sha256sum "$artifacts/$side" "$artifacts/$side.json"
+          done
+          if cmp -s "$artifacts/before" "$artifacts/after"; then
+            echo "distinct owner source binaries required" >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Compile exact advertised historical configured host
+        shell: bash
+        working-directory: historical-host
+        run: |
+          set -euo pipefail
+          test "$(go version)" = 'go version go1.26.12 linux/amd64'
+          test "$(git rev-parse HEAD)" = "$HOST_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$HOST_TREE"
+          test -z "$(git status --porcelain)"
+          printf '%s  %s\n' b1e4998c6e42388452f9a8d31fedcb4a3571d1d7ad95441b320d2f8c0694ba50 go.mod 425f4524fbc15b5c59ebfcbb0df27c47aca385ab464c1e156002b59e8f3835c4 go.sum | sha256sum -c --strict -
+          fixture="$GITHUB_WORKSPACE/owner-after/.github/scripts/infra_historical_host_compat_test.go"
+          test -f "$fixture"
+          test ! -e infra_historical_host_compat_test.go
+          cp "$fixture" infra_historical_host_compat_test.go
+          test -z "$(gofmt -l infra_historical_host_compat_test.go)"
+          sha256sum infra_historical_host_compat_test.go
+          go test -mod=readonly -p=2 -c -o "$RUNNER_TEMP/infra-historical/host.test" .
+          git diff --exit-code -- go.mod go.sum
+          sha256sum "$RUNNER_TEMP/infra-historical/host.test"
+      - name: Prove historical RED then same configured host GREEN
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifacts="$RUNNER_TEMP/infra-historical"
+          # Short private temp path keeps Unix go-plugin sockets within the OS limit.
+          owned="$(mktemp -d /tmp/infra-host.XXXXXXXX)"
+          trap 'rm -rf -- "$owned"' EXIT
+          mkdir -m 700 "$owned/home" "$owned/runtime"
+          root=TestInfraCrossVersionHostConfigured
+          for side in before after; do
+            binary="$artifacts/$side"
+            manifest="$artifacts/$side.json"
+            binary_hash="$(sha256sum "$binary" | cut -d' ' -f1)"
+            manifest_hash="$(sha256sum "$manifest" | cut -d' ' -f1)"
+            rc=0
+            timeout --signal=TERM --kill-after=5s 60s env -i PATH="$PATH" HOME="$owned/home" TMPDIR="$owned/runtime" \
+              INFRA_COMPAT_BINARY="$binary" INFRA_COMPAT_BINARY_SHA256="$binary_hash" \
+              INFRA_COMPAT_MANIFEST="$manifest" INFRA_COMPAT_MANIFEST_SHA256="$manifest_hash" \
+              "$artifacts/host.test" -test.run "^$root$" -test.v -test.count=1 -test.timeout=45s > "$artifacts/$side.log" 2>&1 || rc=$?
+            cat "$artifacts/$side.log"
+            # No child copied into the owned fixture runtime may survive.
+            for exe in /proc/[0-9]*/exe; do
+              target="$(readlink "$exe" 2>/dev/null)" || continue
+              case "$target" in "$owned/runtime/"*) echo "fixture child survived" >&2; exit 1;; esac
+            done
+            grep -F -- "--- PASS: $root/wrong-pinned-hash " "$artifacts/$side.log"
+            grep -F -- "--- PASS: $root/real-host-owned-plan " "$artifacts/$side.log"
+            if [ "$side" = before ]; then
+              test "$rc" = 1
+              grep -F -- 'typed module instance does not implement TypedServiceInvoker' "$artifacts/$side.log"
+              grep -F -- "--- FAIL: $root/real-configured-strict-admin-service " "$artifacts/$side.log"
+              test "$(grep -c -- '--- FAIL:' "$artifacts/$side.log")" = 2
+            else
+              test "$rc" = 0
+              grep -F -- "--- PASS: $root/real-configured-strict-admin-service " "$artifacts/$side.log"
+              grep -F -- "--- PASS: $root " "$artifacts/$side.log"
+              if grep -q -- '--- FAIL:' "$artifacts/$side.log"; then exit 1; fi
+            fi
+            if grep -q -- '--- SKIP:' "$artifacts/$side.log"; then exit 1; fi
+          done

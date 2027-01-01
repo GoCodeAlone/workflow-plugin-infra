@@ -125,6 +125,15 @@ func TestPublicDependencyCredentialViolations(t *testing.T) {
 		{"sumcheck", "GONOSUMCHECK: github.com/GoCodeAlone/*", 1},
 		{"proxy", "GONOPROXY: github.com/GoCodeAlone/*", 1},
 		{"global-rewrite", "git config --global url.credential.insteadOf https://github.com/", 1},
+		{"explicit-anonymous", "GOPRIVATE: ''\nGONOPROXY: 'none'\nGONOSUMDB: 'none'", 0},
+		{"mixed-private", "GOPRIVATE: ''\nGOPRIVATE: github.com/GoCodeAlone/*", 1},
+		{"mixed-proxy", "GONOPROXY: 'none'\nGONOPROXY: '*'", 1},
+		{"mixed-checksum", "GONOSUMDB: 'none'\nGONOSUMDB: github.com/GoCodeAlone/*", 1},
+		{"public-checksum-bypass", "GONOSUMDB: github.com/public/project", 1},
+		{"mixed-global-rewrite", "GOPRIVATE: ''\ngit config --global url.credential.insteadOf https://github.com/", 1},
+		{"noncanonical-private", "goprivate: ''", 1},
+		{"assignment-not-policy", "run: export GOPRIVATE=''", 1},
+		{"extra-line-content", "GONOSUMDB: 'none' # noncanonical", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := len(publicDependencyCredentialViolations(tc.content)); got != tc.want {
@@ -135,7 +144,18 @@ func TestPublicDependencyCredentialViolations(t *testing.T) {
 }
 
 func publicDependencyCredentialViolations(content string) []string {
-	content = strings.ToLower(content)
+	// Exact canonical anonymous settings are not credential or checksum
+	// bypasses. Every other occurrence remains subject to the existing guard.
+	var inspected []string
+	for _, line := range strings.Split(content, "\n") {
+		switch strings.TrimSpace(line) {
+		case "GOPRIVATE: ''", "GONOPROXY: 'none'", "GONOSUMDB: 'none'":
+			continue
+		default:
+			inspected = append(inspected, line)
+		}
+	}
+	content = strings.ToLower(strings.Join(inspected, "\n"))
 	var violations []string
 	for _, name := range []string{"goprivate", "gonosumdb", "gonosumcheck", "gonoproxy", "insteadof"} {
 		if strings.Contains(content, name) {
