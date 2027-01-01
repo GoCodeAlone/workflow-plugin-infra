@@ -28,6 +28,7 @@ import (
 	"github.com/GoCodeAlone/workflow/plugin"
 	"github.com/GoCodeAlone/workflow/plugin/external"
 	pb "github.com/GoCodeAlone/workflow/plugin/external/proto"
+	pluginhttp "github.com/GoCodeAlone/workflow/plugins/http"
 	plugininfra "github.com/GoCodeAlone/workflow/plugins/infra"
 	pluginpipeline "github.com/GoCodeAlone/workflow/plugins/pipelinesteps"
 	pluginplatform "github.com/GoCodeAlone/workflow/plugins/platform"
@@ -207,13 +208,16 @@ func TestInfraCrossVersionHostConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := NewStdEngine(app, logger)
-	for _, p := range []plugin.EnginePlugin{plugininfra.New(), pluginpipeline.New(), pluginplatform.New(), a} {
+	for _, p := range []plugin.EnginePlugin{pluginhttp.New(), plugininfra.New(), pluginpipeline.New(), pluginplatform.New(), a} {
 		if err := engine.LoadPlugin(p); err != nil {
 			t.Fatalf("real host plugin load: %v", err)
 		}
 	}
 	cfgPath := filepath.Join(root, "fixture.yaml")
 	const yaml = `modules:
+  - name: router
+    type: http.router
+    config: {}
   - name: fixture-admin
     type: infra.admin
     config:
@@ -273,7 +277,7 @@ pipelines:
 		if err := engine.Stop(stopCtx); err != nil {
 			t.Errorf("stop engine: %v", err)
 		}
-		for _, name := range []string{"fixture-admin", "fixture-redirect"} {
+		for _, name := range []string{"fixture-admin", "fixture-redirect", "infra-admin"} {
 			if remote, ok := app.GetModule(name).(*external.RemoteModule); ok {
 				if err := remote.Destroy(); err != nil {
 					t.Errorf("destroy %s handle: %v", name, err)
@@ -288,11 +292,27 @@ pipelines:
 	if _, ok := app.GetModule("fixture-redirect").(*external.RemoteModule); !ok {
 		t.Fatal("real old configured redirect remote missing")
 	}
+	// The real plugin config fragment adds its own admin and static modules.
+	// Satisfy its declared router dependency without a server or listener.
+	if _, ok := app.GetModule("infra-admin").(*external.RemoteModule); !ok {
+		t.Fatal("plugin fragment admin remote missing")
+	}
+	router, ok := app.GetModule("router").(*module.StandardHTTPRouter)
+	if !ok {
+		t.Fatal("host-owned router missing")
+	}
+	static, ok := app.GetModule("infra-admin-static").(*module.StaticFileServer)
+	if !ok || static.Prefix() != "/admin/infra" || !static.SPAFallbackEnabled() {
+		t.Fatal("plugin fragment static file module missing or misconfigured")
+	}
 	if _, ok := app.GetModule("fixture-dns").(*module.InfraModule); !ok {
 		t.Fatal("generic resource did not remain host-owned")
 	}
 	if err := engine.Start(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if !router.HasRoute("GET", "/admin/infra/{path...}") {
+		t.Fatal("real host did not wire plugin fragment static route")
 	}
 	t.Run("real-host-owned-plan", func(t *testing.T) {
 		result, err := engine.ExecutePipeline(ctx, "fixture-plan", map[string]any{})
