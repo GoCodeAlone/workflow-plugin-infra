@@ -34,7 +34,6 @@ jobs:
       GOFLAGS: -mod=readonly
       GIT_TERMINAL_PROMPT: '0'
       GIT_CONFIG_NOSYSTEM: '1'
-      GIT_CONFIG_GLOBAL: /dev/null
       npm_config_audit: 'false'
       npm_config_fund: 'false'
       npm_config_progress: 'false'
@@ -59,10 +58,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Isolate the snapshot's Git commands, not checkout action cleanup.
+          export GIT_CONFIG_GLOBAL=/dev/null
           umask 022
           [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ && "$EXPECTED_BASE" == 1a18e12e7bbf522bea2acb0fec5b206830526b86 ]]
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git rev-list --parents -n 1 HEAD)" = "$EXPECTED_HEAD $EXPECTED_BASE"
+          # Exact successor of the already signed temporary snapshot attempt.
+          prior=7408c2a82b46e7ea57b2c0066fbc2d7a023283e9
+          test "$(git rev-list --parents -n 1 HEAD)" = "$EXPECTED_HEAD $prior"
+          test "$(git rev-list --parents -n 1 "$prior")" = "$prior $EXPECTED_BASE"
           test "$(git rev-parse "$EXPECTED_BASE^{tree}")" = 6ab396735fc12515f77436daae5ccf5dd99a24e4
           test "$(git diff --name-status "$EXPECTED_BASE" HEAD)" = $'A\t.github/workflows/archive-snapshot-qualification.yml'
           test "$(git rev-parse --is-shallow-repository)" = false
@@ -252,8 +256,26 @@ jobs:
             '{schema:"workflow.release-archive-plan.v1",archives:$archives,metadata:$metadata}' > archive-plan.json
           test -n "$native"
           test -x "$native"
+          # v0.104.0 verify-capabilities validates numeric major.minor.patch
+          # before spawning the binary. GoReleaser's snapshot is prerelease-
+          # shaped; use only the documented CI sentinel in a separate copy,
+          # and independently require the exact actual runtime version from
+          # the verifier's success line. The archive source stays stamped.
+          capability_dir="$owned/capability-manifest"
+          mkdir "$capability_dir"
+          jq '.version = "0.0.0"' plugin.json > "$capability_dir/plugin.json"
+          jq -e --arg version "$version" --slurpfile original plugin.json '
+            .version == "0.0.0" and $original[0].version == $version and
+            (del(.version) == ($original[0] | del(.version)))
+          ' "$capability_dir/plugin.json" >/dev/null
+          native_abs=$(realpath -- "$native")
+          test "$native_abs" = "$owned/source/$native"
           verify_tool "$tools/wfctl" "$wfctl_sha"
-          "$tools/wfctl" plugin verify-capabilities --binary "$native" .
+          "$tools/wfctl" plugin verify-capabilities --binary "$native_abs" "$capability_dir" > "$owned/plan/capabilities.txt"
+          verify_tool "$tools/wfctl" "$wfctl_sha"
+          printf 'OK    %s %s (plugin.json: 0.0.0)\n' "$id" "$version" | cmp --silent - "$owned/plan/capabilities.txt"
+          actual=$(sha256sum plugin.json)
+          test "${stamped%% *}" = "${actual%% *}"
           verify_tool "$tools/wfctl" "$wfctl_sha"
           timeout --kill-after=5s 130s "$tools/wfctl" plugin verify-release-archives --plan archive-plan.json . > "$owned/plan/report.json"
           verify_tool "$tools/wfctl" "$wfctl_sha"
