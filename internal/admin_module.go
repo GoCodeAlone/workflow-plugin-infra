@@ -3,6 +3,10 @@ package internal
 import (
 	"context"
 	"fmt"
+
+	"github.com/GoCodeAlone/workflow-plugin-infra/internal/contracts"
+	sdk "github.com/GoCodeAlone/workflow/plugin/external/sdk"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // infraAdminModule implements the infra.admin module type, which contributes
@@ -40,6 +44,42 @@ func (m *infraAdminModule) InvokeMethod(method string, _ map[string]any) (map[st
 	default:
 		return nil, fmt.Errorf("infra.admin method %q is not supported", method)
 	}
+}
+
+var _ sdk.TypedServiceInvoker = (*infraAdminModule)(nil)
+
+// InvokeTypedMethod implements the strict protobuf service declared by infra.admin.
+// The legacy InvokeMethod remains available for hosts that use map services.
+func (m *infraAdminModule) InvokeTypedMethod(method string, input *anypb.Any) (*anypb.Any, error) {
+	if method != "AdminContribution" {
+		return nil, fmt.Errorf("infra.admin method %q is not supported", method)
+	}
+	if input == nil {
+		return nil, fmt.Errorf("infra.admin AdminContribution input is required")
+	}
+	var request contracts.GetAdminContributionInput
+	if err := input.UnmarshalTo(&request); err != nil {
+		return nil, fmt.Errorf("infra.admin AdminContribution input: %w", err)
+	}
+	if len(request.ProtoReflect().GetUnknown()) != 0 {
+		return nil, fmt.Errorf("infra.admin AdminContribution input has unknown fields")
+	}
+	contribution := adminContributionFromConfig(m.config)
+	enabled, _ := contribution["enabled"].(bool)
+	return anypb.New(&contracts.GetAdminContributionOutput{
+		Enabled: enabled,
+		Contribution: &contracts.InfraAdminContributionConfig{
+			Enabled:     enabled,
+			Module:      strVal(contribution["module"]),
+			Id:          strVal(contribution["id"]),
+			Title:       strVal(contribution["title"]),
+			Category:    strVal(contribution["category"]),
+			Path:        strVal(contribution["path"]),
+			RenderMode:  strVal(contribution["render_mode"]),
+			AppContext:  strVal(contribution["app_context"]),
+			Permissions: strSliceVal(contribution["permissions"]),
+		},
+	})
 }
 
 // adminContributionFromConfig builds the AdminContribution descriptor from the
