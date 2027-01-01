@@ -2,7 +2,7 @@ version: 2
 project_name: workflow-plugin-infra
 before:
   hooks:
-    - go mod tidy
+    - sh -c "GOWORK=off go mod tidy && git diff --exit-code -- go.mod go.sum"
     - "sed -i.bak -e 's/\"version\": \".*\"/\"version\": \"{{ .Version }}\"/' -e 's#/releases/download/v[^/]*/#/releases/download/v{{ .Version }}/#g' -e 's/workflow-plugin-infra_[0-9][0-9A-Za-z.~-]*/workflow-plugin-infra_{{ .Version }}/g' plugin.json && rm -f plugin.json.bak"
 builds:
   - id: workflow-plugin-infra
@@ -10,6 +10,7 @@ builds:
     binary: workflow-plugin-infra
     env:
       - CGO_ENABLED=0
+      - GOWORK=off
     ldflags:
       - "-s -w -X github.com/GoCodeAlone/workflow-plugin-infra/internal.Version={{ .Version }}"
     goos:
@@ -31,6 +32,7 @@ checksum:
   name_template: "checksums.txt"
 release:
   draft: true
+  prerelease: false
   github:
     owner: GoCodeAlone
     name: workflow-plugin-infra
