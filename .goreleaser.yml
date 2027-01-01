@@ -10,7 +10,6 @@ builds:
     binary: workflow-plugin-infra
     env:
       - CGO_ENABLED=0
-      - GOPRIVATE=github.com/GoCodeAlone/*
     ldflags:
       - "-s -w -X github.com/GoCodeAlone/workflow-plugin-infra/internal.Version={{ .Version }}"
     goos:
